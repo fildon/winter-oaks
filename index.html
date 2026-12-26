@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Winter oaks</title>
+<meta name="description" content="A copse of bare oaks at dusk, grown and moved by a few simple rules.">
+<link rel="canonical" href="https://rupertmckay.com/winter-oaks/">
+<meta property="og:title" content="Winter oaks">
+<meta property="og:description" content="A copse of bare oaks at dusk, grown and moved by a few simple rules.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rupertmckay.com/winter-oaks/">
+<meta property="og:image" content="https://rupertmckay.com/winter-oaks/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400&display=swap">
+<style>
+:root{color-scheme:light dark;--top:light-dark(#3f6796,#0c1733);--low:light-dark(#c3d8e6,#3d6390);--tree:light-dark(#0a0c11,#04060b);--on:#dbe6ee}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{position:relative;overflow:hidden;background:linear-gradient(var(--top),var(--low));color:var(--on);font:16px/1.4 Outfit,system-ui,sans-serif}
+canvas{position:absolute;inset:0;width:100%;height:100%;color:var(--tree)}
+
+h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+form{position:absolute;left:0;bottom:0;max-width:100%;height:52px;padding:0 16px;display:flex;align-items:center;gap:14px;background:var(--tree)}
+output{width:4.5em;font-variant-numeric:tabular-nums}
+input{appearance:none;-webkit-appearance:none;flex:0 1 220px;min-width:0;height:44px;margin:0;background:linear-gradient(var(--on),var(--on)) center/100% 2px no-repeat;cursor:pointer}
+input::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:22px;background:var(--on);border-radius:0}
+input::-moz-range-thumb{width:12px;height:22px;background:var(--on);border:0;border-radius:0}
+input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+</style></head><body>
+<canvas id="c" role="img" aria-label="A copse of great bare oaks swaying in the wind at dusk"></canvas>
+<h1>Winter oaks</h1>
+<form onsubmit="return false"><label for="wind">Wind</label><input id="wind" type="range" min="0" max="25" step="0.5" value="9"><output id="out" for="wind">9 m/s</output></form>
+<script>
+/* SIM: metres, kilograms, seconds. x right, y up, z ahead of the viewer. */
+function makeSim(trees, FRICTION = 0.075) {
+  const WOOD = 900, STIFF = 8e9, AIR = 1.2, DRAG = 1.1; // density, elasticity; FRICTION is internal damping
+  const PIECES = 4000, TWIG = 0.006;                                   // radius of the outermost twigs
+  const par = [], L = [], R = [], X = [], Y = [], Z = [], rootX = [], rootZ = [];
+
+  // Grow the copse year by year, after Palubicki et al. 2009, "Self-organizing tree models for image
+  // synthesis". Each year: buds collect light, the tree shares its energy among them, strong buds grow
+  // shoots towards light, new growth shades what is below, and branches that no longer pay are shed.
+  // Nothing here sets the shape of a crown; it is what survives.
+  const GROW = { unit: 0.55, energy: 2.4, trunkBias: 0.56, bias: 0.46, toLight: 0.7, droop: -0.1, angle: 0.95, shed: 0.09, shade: 0.065, fade: 1.6, reach: 6, wander: 0.16 };
+  const CELL = 0.6, NX = 190, NY = 60, NZ = 104, shade = new Float32Array(NX * NY * NZ);
+  const cell = (x, y, z) => { const i = Math.floor((x + 57) / CELL), j = Math.floor(y / CELL) + 1, k = Math.floor((z - 15) / CELL); return i < 1 || j < 1 || k < 1 || i > NX - 2 || j > NY - 2 || k > NZ - 2 ? -1 : (i * NY + j) * NZ + k; };
+  const cast = (x, y, z, sign) => {   // a shoot shades a widening pyramid beneath it
+    const i = Math.floor((x + 57) / CELL), j = Math.floor(y / CELL) + 1, k = Math.floor((z - 15) / CELL);
+    for (let q = 0; q <= GROW.reach && j - q >= 0; q++) { const d = sign * GROW.shade * GROW.fade ** -q;
+      if (j - q < NY) for (let a = Math.max(0, i - q); a <= Math.min(NX - 1, i + q); a++) for (let b = Math.max(0, k - q); b <= Math.min(NZ - 1, k + q); b++) shade[(a * NY + j - q) * NZ + b] += d; }
+  };
+  const light = (x, y, z) => { const c = cell(x, y, z); return c < 0 ? 0 : Math.min(1, Math.max(0, 1 + GROW.shade - shade[c])); };
+  const grown = trees.map(({ x, z, seed, tall, most = PIECES }) => {
+    let s = seed; const rnd = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    return { x, z, tall, most, rnd, list: [], bole: tall * (0.16 + 0.08 * rnd()), start: Math.floor(rnd() * 4) };
+  });
+  const shoot = (T, from, dx, dy, dz, l, order, turn) => {
+    const at = from < 0 ? { x: T.x, y: 0, z: T.z } : T.list[from], q = Math.hypot(dx, dy, dz);
+    dx /= q; dy /= q; dz /= q;
+    const o = { p: from, x: at.x + dx * l, y: at.y + dy * l, z: at.z + dz * l, dx, dy, dz, l, order, turn, main: -1, side: -1, dead: false, q: 0, size: 1, v: 0, lost: 0, lit: 1, path: (from < 0 ? 0 : at.path) + l };
+    T.list.push(o); cast(o.x, o.y, o.z, 1); return T.list.length - 1;
+  };
+  const extend = (T, from, dx, dy, dz, v, order, turn) => {   // one year's shoot, a few pieces long
+    const count = Math.min(3, Math.floor(v)), l = GROW.unit * Math.min(1.5, v / count), { rnd } = T; let first = -1;
+    for (let k = 0; k < count; k++) {
+      const { x, y, z } = T.list[from], c = cell(x, y, z); let gx = 0, gy = 0, gz = 0;
+      if (c >= 0) { gx = shade[c - NY * NZ] - shade[c + NY * NZ]; gy = shade[c - NZ] - shade[c + NZ]; gz = shade[c - 1] - shade[c + 1]; const g = Math.hypot(gx, gy, gz) || 1; gx /= g; gy /= g; gz /= g; }
+      const w = GROW.wander * (order ? 1.4 : 0.5), pull = order ? GROW.toLight : 0.1;
+      dx += pull * gx + w * (rnd() * 2 - 1); dy += pull * gy + w * (rnd() * 2 - 1) + (order ? GROW.droop : 0.15); dz += pull * gz + w * (rnd() * 2 - 1);
+      const g = Math.hypot(dx, dy, dz); dx /= g; dy /= g; dz /= g; turn += 2.4;
+      const i = shoot(T, from, dx, dy, dz, l, order, turn); if (k) T.list[from].main = i; else first = i; from = i;
+    }
+    return first;
+  };
+  for (const T of grown) T.list[0] || shoot(T, -1, 0.04 * (T.rnd() - 0.5), 1, 0.04 * (T.rnd() - 0.5), GROW.unit, 0, T.rnd() * 6);
+  for (let year = 0; year < 60; year++) for (const T of grown) {
+    const { list, rnd } = T, had = list.length; if (year < T.start || T.done) continue;
+    let alive = 0;
+    for (let i = had - 1; i >= 0; i--) { const o = list[i]; if (o.dead) continue; alive++;
+      const far = o.path / (T.tall * 1.12);   // the longer the way from the roots, the less water arrives
+      const lit = light(o.x, o.y, o.z), here = lit * (0.7 + 0.6 * rnd()) * Math.max(0, 1 - far ** 4);
+      o.qm = o.main >= 0 ? list[o.main].q : o.main === -1 ? here : 0;
+      o.qs = o.side >= 0 ? list[o.side].q : o.side === -1 && o.y > T.bole ? here : 0;
+      o.q = o.qm + o.qs; o.lit = lit * ((o.main < 0) + (o.side < 0)) / 2 + (o.main >= 0 ? list[o.main].lit : 0) + (o.side >= 0 ? list[o.side].lit : 0); o.size = 1 + (o.main >= 0 ? list[o.main].size : 0) + (o.side >= 0 ? list[o.side].size : 0);
+    }
+    if (alive > T.most) { T.done = true; continue; }
+    list[0].v = GROW.energy * list[0].q;
+    for (let i = 0; i < had; i++) { const o = list[i]; if (o.dead) continue;
+      const bias = o.order === 0 && o.y < T.tall * 0.42 ? GROW.trunkBias : GROW.bias, a = bias * o.qm, b = (1 - bias) * o.qs, sum = a + b || 1, vm = o.v * a / sum, vs = o.v * b / sum;
+      if (o.main >= 0) list[o.main].v = vm; else if (o.main === -1 && vm >= 1) o.main = extend(T, i, o.dx, o.dy, o.dz, vm, o.order, o.turn);
+      if (o.side >= 0) list[o.side].v = vs; else if (o.side === -1 && vs >= 1 && o.y > T.bole) {
+        let ux = o.dy, uy = -o.dx, uz = 0; const h = Math.hypot(ux, uy); if (h < 0.1) { ux = 0; uy = o.dz; uz = -o.dy; } const g = Math.hypot(ux, uy, uz); ux /= g; uy /= g; uz /= g;
+        const wx = o.dy * uz - o.dz * uy, wy = o.dz * ux - o.dx * uz, wz = o.dx * uy - o.dy * ux, an = GROW.angle * (0.75 + 0.5 * rnd()), C = Math.cos(an), S = Math.sin(an), c = Math.cos(o.turn) * S, d = Math.sin(o.turn) * S;
+        o.side = extend(T, i, o.dx * C + ux * c + wx * d, o.dy * C + uy * c + wy * d, o.dz * C + uz * c + wz * d, vs, o.order + 1, rnd() * 6);
+      }
+    }
+    // shed side branches that gather too little light for their size; the wood they fed stays in the trunk
+    for (let i = 0; i < had; i++) { const o = list[i]; if (o.dead || o.side < 0) continue; const b = list[o.side];
+      if (b.size > 3 && b.lit / b.size < GROW.shed) { o.lost += b.size * 0.4; b.dead = true; cast(b.x, b.y, b.z, -1); o.side = -2; } }
+    for (const o of list) if (!o.dead && o.p >= 0 && list[o.p].dead) { o.dead = true; cast(o.x, o.y, o.z, -1); }
+  }
+
+  // Hand the survivors to the simulation. Parents always come before children in the arrays.
+  // Thickness: every fork's branches add up to their parent, at the rate that gives the trunk its girth.
+  grown.forEach(({ list, x, z }, t) => {
+    const start = par.length, index = new Map(), load = [];
+    list.forEach((o, i) => { if (o.dead) return; index.set(i, par.length); par.push(o.p < 0 ? -1 : index.get(o.p)); L.push(o.l); X.push(o.dx); Y.push(o.dy); Z.push(o.dz); rootX.push(x); rootZ.push(z); load.push(0.4 + o.lost + (o.main < 0 && o.side < 0 ? 0.6 : 0)); });
+    const PIPE = Math.log(load.reduce((a, b) => a + b)) / Math.log(trees[t].girth / TWIG);
+    for (let i = start; i < par.length; i++) R[i] = 0;
+    for (let i = par.length - 1; i >= start; i--) { R[i] = (R[i] + load[i - start] * TWIG ** PIPE) ** (1 / PIPE); if (par[i] >= 0) R[par[i]] += R[i] ** PIPE; }
+    // A long branch must also be stout enough to hold itself, however few side shoots it has.
+    const span = new Float64Array(par.length - start);
+    for (let i = par.length - 1; i >= start; i--) {
+      const reach = span[i - start] += L[i]; R[i] = Math.max(R[i], 0.005 * reach);
+      if (par[i] >= 0) span[par[i] - start] = Math.max(span[par[i] - start], reach);
+    }
+  });
+
+  const n = par.length, F = () => new Float64Array(n), P = Int32Array.from(par);
+  const len = Float64Array.from(L), rad = Float64Array.from(R), m = F(), k = F();
+  for (let i = 0; i < n; i++) { m[i] = WOOD * Math.PI * rad[i] ** 2 * len[i]; k[i] = STIFF * Math.PI * rad[i] ** 4 / 4 / len[i]; }
+  // Thin branches carry fine twigs that are drawn but not simulated: TWIGS on each piece, about 0.85 of
+  // its length and half a twig's thickness. Their weight and wind catch are added here.
+  const TWIGS = 2, sail = F().fill(1), leafy = Uint8Array.from(rad, r => r < 0.022 ? 1 : 0);
+  for (let i = 0; i < n; i++) if (leafy[i]) { sail[i] += TWIGS * 0.85 * 0.5 * TWIG / rad[i]; m[i] += WOOD * Math.PI * (TWIG / 2) ** 2 * len[i] * TWIGS * 0.85; }
+  const x0 = F(), y0 = F(), z0 = F(), x1 = F(), y1 = F(), z1 = F();
+  const q = new Float64Array(4 * n);                    // how far each piece has turned from rest
+  const th = new Float64Array(3 * n), om = new Float64Array(3 * n); // joint bend and its speed, in the parent's frame
+  const N = 46, a = new Float64Array(N * n);            // working numbers for the solver, N per piece
+
+  // Wind: a frozen noise field carried across the trees at the wind speed.
+  let blown = 1000 + trees[0].seed % 5000;
+  const WX = 0.91, WZ = 0.41;
+  const hash = (i, j) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 2147483648 - 1; };
+  const noise = (x, y) => {
+    const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f *= f * (3 - 2 * f); g *= g * (3 - 2 * g);
+    const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), e = hash(i + 1, j + 1);
+    return a + (b - a) * f + (c - a) * g + (a - b - c + e) * f * g;
+  };
+
+  function place() {
+    for (let i = 0; i < n; i++) {
+      const p = P[i], j = 3 * i, o = 4 * i;
+      const tx = th[j], ty = th[j + 1], tz = th[j + 2], t2 = tx * tx + ty * ty + tz * tz;
+      const sc = 0.5 - t2 / 48, bw = 1 - t2 / 8 + t2 * t2 / 384, bx = tx * sc, by = ty * sc, bz = tz * sc;
+      let w = bw, x = bx, y = by, z = bz;
+      if (p >= 0) {
+        const c = 4 * p, W = q[c], A = q[c + 1], B = q[c + 2], C = q[c + 3];
+        w = W * bw - A * bx - B * by - C * bz; x = W * bx + A * bw + B * bz - C * by;
+        y = W * by - A * bz + B * bw + C * bx; z = W * bz + A * by - B * bx + C * bw;
+      }
+      const s = 1 / Math.sqrt(w * w + x * x + y * y + z * z); w *= s; x *= s; y *= s; z *= s;
+      q[o] = w; q[o + 1] = x; q[o + 2] = y; q[o + 3] = z;
+      const vx = X[i], vy = Y[i], vz = Z[i], cx = 2 * (y * vz - z * vy), cy = 2 * (z * vx - x * vz), cz = 2 * (x * vy - y * vx);
+      x0[i] = p < 0 ? rootX[i] : x1[p]; y0[i] = p < 0 ? 0 : y1[p]; z0[i] = p < 0 ? rootZ[i] : z1[p];
+      x1[i] = x0[i] + len[i] * (vx + w * cx + y * cz - z * cy);
+      y1[i] = y0[i] + len[i] * (vy + w * cy + z * cx - x * cz);
+      z1[i] = z0[i] + len[i] * (vz + w * cz + x * cy - y * cx);
+    }
+  }
+
+  // Layout of a[] per piece: 0-5 J, 6-14 H, 15-20 M (articulated inertia at the joint), 21-23 n, 24-26 f (bias),
+  // 27-29 spin, 30-32 joint velocity, 33-35 and 36-38 acceleration bias, 39-41 joint speed (world), 42-44 bend (world)
+  const inv = new Float64Array(9 * n);                  // inverse of D (6) and u (3)
+  const acc = new Float64Array(6 * n);
+
+  // One step. Solves every joint together (articulated-body method, joints free to bend
+  // any way), so a moving twig pulls on its branch and a moving trunk whips its twigs.
+  function step(dt, wind) {
+    blown += wind * dt;
+    for (let i = 0; i < n; i++) {
+      const p = P[i], o = N * i, j = 3 * i;
+      let Ox = 0, Oy = 0, Oz = 0, Vx = 0, Vy = 0, Vz = 0, w = 1, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0;
+      if (p >= 0) {
+        const c = N * p, d = 4 * p; Ox = a[c + 27]; Oy = a[c + 28]; Oz = a[c + 29]; w = q[d]; x = q[d + 1]; y = q[d + 2]; z = q[d + 3];
+        rx = x0[i] - x0[p]; ry = y0[i] - y0[p]; rz = z0[i] - z0[p];
+        const ex = Oy * rz - Oz * ry, ey = Oz * rx - Ox * rz, ez = Ox * ry - Oy * rx;
+        Vx = a[c + 30] + ex; Vy = a[c + 31] + ey; Vz = a[c + 32] + ez;
+        a[o + 36] = Oy * ez - Oz * ey; a[o + 37] = Oz * ex - Ox * ez; a[o + 38] = Ox * ey - Oy * ex;
+      }
+      let vx = om[j], vy = om[j + 1], vz = om[j + 2], cx = 2 * (y * vz - z * vy), cy = 2 * (z * vx - x * vz), cz = 2 * (x * vy - y * vx);
+      const sx = vx + w * cx + y * cz - z * cy, sy = vy + w * cy + z * cx - x * cz, sz = vz + w * cz + x * cy - y * cx;
+      vx = th[j]; vy = th[j + 1]; vz = th[j + 2]; cx = 2 * (y * vz - z * vy); cy = 2 * (z * vx - x * vz); cz = 2 * (x * vy - y * vx);
+      a[o + 42] = vx + w * cx + y * cz - z * cy; a[o + 43] = vy + w * cy + z * cx - x * cz; a[o + 44] = vz + w * cz + x * cy - y * cx;
+      a[o + 39] = sx; a[o + 40] = sy; a[o + 41] = sz;
+      a[o + 33] = Oy * sz - Oz * sy; a[o + 34] = Oz * sx - Ox * sz; a[o + 35] = Ox * sy - Oy * sx;
+      Ox += sx; Oy += sy; Oz += sz;
+      a[o + 27] = Ox; a[o + 28] = Oy; a[o + 29] = Oz; a[o + 30] = Vx; a[o + 31] = Vy; a[o + 32] = Vz;
+      const l = len[i], M = m[i], dx = (x1[i] - x0[i]) / l, dy = (y1[i] - y0[i]) / l, dz = (z1[i] - z0[i]) / l, I = M * l * l / 3, Q = 0.99 * I, h = M * l / 2;
+      // a sliver of inertia about its own axis keeps the solve well behaved
+      a[o] = I - Q * dx * dx; a[o + 1] = -Q * dx * dy; a[o + 2] = -Q * dx * dz; a[o + 3] = I - Q * dy * dy; a[o + 4] = -Q * dy * dz; a[o + 5] = I - Q * dz * dz;
+      a[o + 6] = 0; a[o + 7] = -h * dz; a[o + 8] = h * dy; a[o + 9] = h * dz; a[o + 10] = 0; a[o + 11] = -h * dx; a[o + 12] = -h * dy; a[o + 13] = h * dx; a[o + 14] = 0;
+      a[o + 15] = M; a[o + 16] = 0; a[o + 17] = 0; a[o + 18] = M; a[o + 19] = 0; a[o + 20] = M;
+      const ex = Oy * dz - Oz * dy, ey = Oz * dx - Ox * dz, ez = Ox * dy - Oy * dx, g = -Q * (dx * Ox + dy * Oy + dz * Oz);
+      // wind on this piece, relative to its own motion; only the sideways part pushes
+      const mx = x0[i] + dx * l / 2, my = y0[i] + dy * l / 2, mz = z0[i] + dz * l / 2, along = mx * WX + mz * WZ - blown, across = mz * WX - mx * WZ;
+      const speed = wind * Math.pow(Math.max(0.1, my / 8), 0.2);
+      const gust = speed * Math.max(0.05, 0.75 + 0.6 * noise(along / 22, across / 30) + 0.35 * noise(along / 6, (my + across) / 7 + 40) + 0.2 * noise(along / 1.6, (my - across) / 2 + 90));
+      const stray = speed * 0.3 * noise(along / 5, (my + 0.7 * across) / 5 + 200), lift = speed * 0.2 * noise(along / 4, (across - 0.6 * my) / 5 + 300);
+      let ux = gust * WX - stray * WZ - Vx - ex * l / 2, uy = lift - Vy - ey * l / 2, uz = gust * WZ + stray * WX - Vz - ez * l / 2;
+      const ud = ux * dx + uy * dy + uz * dz; ux -= ud * dx; uy -= ud * dy; uz -= ud * dz;
+      const f = AIR * DRAG * sail[i] * rad[i] * l * Math.sqrt(ux * ux + uy * uy + uz * uz), fx = f * ux, fy = f * uy, fz = f * uz;
+      a[o + 21] = g * ex - l / 2 * (dy * fz - dz * fy); a[o + 22] = g * ey - l / 2 * (dz * fx - dx * fz); a[o + 23] = g * ez - l / 2 * (dx * fy - dy * fx);
+      a[o + 24] = h * (Oy * ez - Oz * ey) - fx; a[o + 25] = h * (Oz * ex - Ox * ez) - fy; a[o + 26] = h * (Ox * ey - Oy * ex) - fz;
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const o = N * i, v = 9 * i, p = P[i], K = k[i], r = FRICTION * K, e = dt * r + dt * dt * K;
+      const A = a[o] + e, B = a[o + 1], C = a[o + 2], D = a[o + 3] + e, E = a[o + 4], G = a[o + 5] + e;
+      let c0 = D * G - E * E, c1 = C * E - B * G, c2 = B * E - C * D; const t = 1 / (A * c0 + B * c1 + C * c2);
+      const d0 = c0 * t, d1 = c1 * t, d2 = c2 * t, d3 = (A * G - C * C) * t, d4 = (B * C - A * E) * t, d5 = (A * D - B * B) * t;
+      const s = r + dt * K, n0 = a[o + 21], n1 = a[o + 22], n2 = a[o + 23];
+      const u0 = -K * a[o + 42] - s * a[o + 39] - n0, u1 = -K * a[o + 43] - s * a[o + 40] - n1, u2 = -K * a[o + 44] - s * a[o + 41] - n2;
+      inv[v] = d0; inv[v + 1] = d1; inv[v + 2] = d2; inv[v + 3] = d3; inv[v + 4] = d4; inv[v + 5] = d5; inv[v + 6] = u0; inv[v + 7] = u1; inv[v + 8] = u2;
+      if (p < 0) continue;
+      const h0 = a[o + 6], h1 = a[o + 7], h2 = a[o + 8], h3 = a[o + 9], h4 = a[o + 10], h5 = a[o + 11], h6 = a[o + 12], h7 = a[o + 13], h8 = a[o + 14];
+      const t0 = d0 * h0 + d1 * h3 + d2 * h6, t1 = d0 * h1 + d1 * h4 + d2 * h7, t2 = d0 * h2 + d1 * h5 + d2 * h8;
+      const t3 = d1 * h0 + d3 * h3 + d4 * h6, t4 = d1 * h1 + d3 * h4 + d4 * h7, t5 = d1 * h2 + d3 * h5 + d4 * h8;
+      const t6 = d2 * h0 + d4 * h3 + d5 * h6, t7 = d2 * h1 + d4 * h4 + d5 * h7, t8 = d2 * h2 + d4 * h5 + d5 * h8;
+      const j0 = e * (1 - e * d0), j1 = -e * e * d1, j2 = -e * e * d2, j3 = e * (1 - e * d3), j4 = -e * e * d4, j5 = e * (1 - e * d5);
+      const m0 = a[o + 15] - h0 * t0 - h3 * t3 - h6 * t6, m1 = a[o + 16] - h0 * t1 - h3 * t4 - h6 * t7, m2 = a[o + 17] - h0 * t2 - h3 * t5 - h6 * t8;
+      const m3 = a[o + 18] - h1 * t1 - h4 * t4 - h7 * t7, m4 = a[o + 19] - h1 * t2 - h4 * t5 - h7 * t8, m5 = a[o + 20] - h2 * t2 - h5 * t5 - h8 * t8;
+      const w0 = d0 * u0 + d1 * u1 + d2 * u2, w1 = d1 * u0 + d3 * u1 + d4 * u2, w2 = d2 * u0 + d4 * u1 + d5 * u2;
+      const b0 = a[o + 33], b1 = a[o + 34], b2 = a[o + 35], b3 = a[o + 36], b4 = a[o + 37], b5 = a[o + 38];
+      const f0 = a[o + 24] + h0 * w0 + h3 * w1 + h6 * w2 + e * (t0 * b0 + t3 * b1 + t6 * b2) + m0 * b3 + m1 * b4 + m2 * b5;
+      const f1 = a[o + 25] + h1 * w0 + h4 * w1 + h7 * w2 + e * (t1 * b0 + t4 * b1 + t7 * b2) + m1 * b3 + m3 * b4 + m4 * b5;
+      const f2 = a[o + 26] + h2 * w0 + h5 * w1 + h8 * w2 + e * (t2 * b0 + t5 * b1 + t8 * b2) + m2 * b3 + m4 * b4 + m5 * b5;
+      const rx = x0[i] - x0[p], ry = y0[i] - y0[p], rz = z0[i] - z0[p], c = N * p;
+      a[c + 21] += n0 + u0 - e * w0 + j0 * b0 + j1 * b1 + j2 * b2 + e * (t0 * b3 + t1 * b4 + t2 * b5) + ry * f2 - rz * f1;
+      a[c + 22] += n1 + u1 - e * w1 + j1 * b0 + j3 * b1 + j4 * b2 + e * (t3 * b3 + t4 * b4 + t5 * b5) + rz * f0 - rx * f2;
+      a[c + 23] += n2 + u2 - e * w2 + j2 * b0 + j4 * b1 + j5 * b2 + e * (t6 * b3 + t7 * b4 + t8 * b5) + rx * f1 - ry * f0;
+      a[c + 24] += f0; a[c + 25] += f1; a[c + 26] += f2;
+      const g0 = e * t0 - rz * m1 + ry * m2, g1 = e * t1 - rz * m3 + ry * m4, g2 = e * t2 - rz * m4 + ry * m5;
+      const g3 = e * t3 + rz * m0 - rx * m2, g4 = e * t4 + rz * m1 - rx * m4, g5 = e * t5 + rz * m2 - rx * m5;
+      const g6 = e * t6 - ry * m0 + rx * m1, g7 = e * t7 - ry * m1 + rx * m3, g8 = e * t8 - ry * m2 + rx * m4;
+      a[c] += j0 + e * (-rz * t1 + ry * t2) - (g1 * rz - g2 * ry);
+      a[c + 1] += j1 + e * (-rz * t4 + ry * t5) - (g2 * rx - g0 * rz);
+      a[c + 2] += j2 + e * (-rz * t7 + ry * t8) - (g0 * ry - g1 * rx);
+      a[c + 3] += j3 + e * (rz * t3 - rx * t5) - (g5 * rx - g3 * rz);
+      a[c + 4] += j4 + e * (rz * t6 - rx * t8) - (g3 * ry - g4 * rx);
+      a[c + 5] += j5 + e * (-ry * t6 + rx * t7) - (g6 * ry - g7 * rx);
+      a[c + 6] += g0; a[c + 7] += g1; a[c + 8] += g2; a[c + 9] += g3; a[c + 10] += g4; a[c + 11] += g5; a[c + 12] += g6; a[c + 13] += g7; a[c + 14] += g8;
+      a[c + 15] += m0; a[c + 16] += m1; a[c + 17] += m2; a[c + 18] += m3; a[c + 19] += m4; a[c + 20] += m5;
+    }
+    for (let i = 0; i < n; i++) {
+      const p = P[i], o = N * i, v = 9 * i, j = 3 * i, b = 6 * i;
+      let A0 = a[o + 33], A1 = a[o + 34], A2 = a[o + 35], l0 = a[o + 36], l1 = a[o + 37], l2 = a[o + 38], w = 1, x = 0, y = 0, z = 0;
+      if (p >= 0) {
+        const c = 6 * p, d = 4 * p, e0 = acc[c], e1 = acc[c + 1], e2 = acc[c + 2], rx = x0[i] - x0[p], ry = y0[i] - y0[p], rz = z0[i] - z0[p];
+        A0 += e0; A1 += e1; A2 += e2; l0 += acc[c + 3] + e1 * rz - e2 * ry; l1 += acc[c + 4] + e2 * rx - e0 * rz; l2 += acc[c + 5] + e0 * ry - e1 * rx;
+        w = q[d]; x = -q[d + 1]; y = -q[d + 2]; z = -q[d + 3];
+      }
+      const u0 = inv[v + 6] - a[o] * A0 - a[o + 1] * A1 - a[o + 2] * A2 - a[o + 6] * l0 - a[o + 7] * l1 - a[o + 8] * l2;
+      const u1 = inv[v + 7] - a[o + 1] * A0 - a[o + 3] * A1 - a[o + 4] * A2 - a[o + 9] * l0 - a[o + 10] * l1 - a[o + 11] * l2;
+      const u2 = inv[v + 8] - a[o + 2] * A0 - a[o + 4] * A1 - a[o + 5] * A2 - a[o + 12] * l0 - a[o + 13] * l1 - a[o + 14] * l2;
+      const vx = inv[v] * u0 + inv[v + 1] * u1 + inv[v + 2] * u2, vy = inv[v + 1] * u0 + inv[v + 3] * u1 + inv[v + 4] * u2, vz = inv[v + 2] * u0 + inv[v + 4] * u1 + inv[v + 5] * u2;
+      acc[b] = A0 + vx; acc[b + 1] = A1 + vy; acc[b + 2] = A2 + vz; acc[b + 3] = l0; acc[b + 4] = l1; acc[b + 5] = l2;
+      const cx = 2 * (y * vz - z * vy), cy = 2 * (z * vx - x * vz), cz = 2 * (x * vy - y * vx);
+      om[j] += dt * (vx + w * cx + y * cz - z * cy); om[j + 1] += dt * (vy + w * cy + z * cx - x * cz); om[j + 2] += dt * (vz + w * cz + x * cy - y * cx);
+      th[j] += dt * om[j]; th[j + 1] += dt * om[j + 1]; th[j + 2] += dt * om[j + 2];
+    }
+    place();
+  }
+  place();
+  return { n, step, x0, y0, z0, x1, y1, z1, rad, par: P, th, om, m, k, len, leafy, TWIGS };
+}
+/* END SIM */
+</script>
+<script>
+{
+  const el = id => document.getElementById(id), cv = el('c'), wind = el('wind'), out = el('out'), DT = 1 / 60;
+  // Great oaks. The copse starts about 33 m away and runs back to 64 m.
+  // tall: roughly the height they reach. girth: trunk radius. Both in metres. most: fewer pieces for the far trees.
+  const plan = [
+    { x: -10.6, z: 33, tall: 21.8, girth: 0.74 },
+    { x: 6.9, z: 35, tall: 20.1, girth: 0.67 },
+    { x: 20.2, z: 37, tall: 17.1, girth: 0.55 },
+    { x: -23, z: 40, tall: 21.2, girth: 0.64 },
+    { x: -2.3, z: 42, tall: 23.6, girth: 0.69 },
+    { x: 13.8, z: 45, tall: 21.8, girth: 0.62 },
+    { x: 29.4, z: 46, tall: 18.9, girth: 0.57 },
+    { x: -15.6, z: 49, tall: 24.8, girth: 0.69 },
+    { x: 4.6, z: 52, tall: 24.2, girth: 0.64 },
+    { x: -11.6, z: 57, tall: 24.8, girth: 0.62, most: 2000 },
+    { x: 14.5, z: 58, tall: 23.6, girth: 0.6, most: 2000 },
+    { x: -24.8, z: 58, tall: 23.6, girth: 0.62, most: 2000 },
+    { x: 23.9, z: 57, tall: 21.8, girth: 0.57, most: 2000 },
+    { x: 0.6, z: 63, tall: 26, girth: 0.62, most: 2000 },
+    { x: -7, z: 64, tall: 24.8, girth: 0.57, most: 2000 },
+    { x: 8.8, z: 64, tall: 25.4, girth: 0.6, most: 2000 },
+  ];
+  // Every visit grows a new copse: the same layout, with each tree's place, height and growth varied.
+  const vary = plan => plan.map(t => {
+    const give = d => d * (2 * Math.random() - 1), k = 1 + give(0.09);
+    return { ...t, x: t.x + give(1.6), z: t.z + give(1.5), tall: t.tall * k, girth: t.girth * k * (1 + give(0.08)), seed: Math.floor(Math.random() * 1e9) };
+  });
+  const trees = vary(plan);
+  let saved = null; try { saved = localStorage.getItem('winter-oaks-wind'); } catch {}
+  if (saved !== null) wind.value = saved;
+  else if (matchMedia('(prefers-reduced-motion: reduce)').matches) wind.value = 0;
+  let target = +wind.value, now = target;
+  const show = () => { target = +wind.value; out.textContent = target + ' m/s'; };
+  wind.addEventListener('input', () => { show(); try { localStorage.setItem('winter-oaks-wind', wind.value); } catch {} });
+  show();
+
+  // The trees grow and move in a worker, on another processor core, so they never hold up the picture.
+  // It sends back where every piece ends, as a picture-shaped block the graphics chip can read.
+  const ROW = 1024;
+  const worker = new Worker(URL.createObjectURL(new Blob([makeSim + `
+    let sim;
+    onmessage = ({ data }) => {
+      if (data.trees) {
+        sim = makeSim(data.trees);
+        const { n, par, rad, leafy } = sim, rest = [sim.x1, sim.y1, sim.z1].map(a => Float32Array.from(a));
+        for (let i = 0; i < 90; i++) sim.step(data.dt, data.wind);   // open already swaying
+        postMessage({ n, par, rad, leafy, x1: rest[0], y1: rest[1], z1: rest[2] });
+        return;
+      }
+      sim.step(data.dt, data.wind);
+      const { n, x1, y1, z1 } = sim, spots = data.spots ?? new Float32Array(Math.ceil(n / ${ROW}) * ${ROW} * 4);
+      for (let i = 0, c = 0; i < n; i++, c += 4) { spots[c] = x1[i]; spots[c + 1] = y1[i]; spots[c + 2] = z1[i]; }
+      postMessage({ spots }, [spots.buffer]);
+    };`], { type: 'text/javascript' })));
+  worker.onerror = e => { console.error(e.message); out.textContent = 'stopped'; };
+  worker.postMessage({ trees, dt: DT, wind: now });
+  worker.onmessage = ({ data }) => start(data);
+
+  function start(sim) {
+  const { n, par: P, rad, leafy } = sim, gl = cv.getContext('webgl2', { antialias: false, alpha: true });
+  if (!gl) { out.textContent = 'needs WebGL'; return; }
+
+  // Camera: eye height in metres, tilt above the horizon, and how far below that tilt the frame ends.
+  const EYE = 1.6, TILT = 9 * Math.PI / 180, BELOW = 0.06, NEAR = 0.5, ct = Math.cos(TILT), st = Math.sin(TILT);
+  const depth = (y, z) => z * ct + (y - EYE) * st;
+  const tip = new Uint8Array(n).fill(1);
+  for (let i = 0; i < n; i++) if (P[i] >= 0) tip[P[i]] = 0;
+  // twigs are drawn finer towards their ends
+  const thin = Float32Array.from(tip, t => t ? 0.45 : 1);
+  for (let i = 0; i < n; i++) if (tip[i] && P[i] >= 0) thin[P[i]] = Math.min(thin[P[i]], 0.7);
+  // the thickest branch at a fork carries on from its parent's full width
+  const heir = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) { const p = P[i]; if (p >= 0 && (heir[p] < 0 || rad[i] > rad[heir[p]])) heir[p] = i; }
+
+  // Framing: zoom until the highest twig in view, at rest, sits just under the top edge.
+  const MARGIN = 0.06, up = new Float64Array(n), side = new Float64Array(n);
+  for (let i = 0; i < n; i++) { const d = depth(sim.y1[i], sim.z1[i]); up[i] = ((sim.y1[i] - EYE) * ct - sim.z1[i] * st) / d; side[i] = Math.abs(sim.x1[i]) / d; }
+  function fit(aspect) {
+    let zoom = 1;
+    for (let k = 0; k < 12; k++) {
+      let most = 0; const edge = aspect / 2 / zoom + 0.05; // plus room for a neighbour to bend into view
+      for (let i = 0; i < n; i++) if (side[i] < edge && up[i] > most) most = up[i];
+      zoom = Math.max(zoom, Math.min(2.6, (1 - MARGIN) / (BELOW + most)));
+    }
+    return zoom;
+  }
+
+  let w = 0, h = 0, dpr = 1, zoom = 1;
+  const size = () => { dpr = Math.min(2, devicePixelRatio || 1); w = cv.clientWidth; h = cv.clientHeight; cv.width = w * dpr; cv.height = h * dpr; if (h) zoom = fit(w / h); };
+  const ro = new ResizeObserver(size); ro.observe(cv); size();
+
+
+  // Drawing. One curved, soft-edged ribbon per piece, running from the middle of the last piece to the
+  // middle of this one. Fine twigs are too many to simulate: each rides rigidly on a simulated thin branch.
+  const BENDS = 5, PER = 2 /* as TWIGS in makeSim */, shader = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, `#version 300 es
+    precision highp float; precision highp int; precision highp sampler2D;
+    layout(location=0) in ivec3 who; layout(location=1) in vec3 wide;
+    uniform sampler2D was, is; uniform float blend, f, aim, dpr; uniform vec2 size; uniform bool twigs;
+    out float off, halfw;
+    vec3 spot(int i) {   // where piece i ends, on screen; z is pixels per metre there
+      ivec2 t = ivec2(i % ${ROW}, i / ${ROW}); vec3 p = mix(texelFetch(was, t, 0).xyz, texelFetch(is, t, 0).xyz, blend);
+      p.y -= ${EYE}; float s = f / max(${NEAR}, p.z * ${ct} + p.y * ${st});
+      return vec3(size.x / 2.0 + p.x * s, aim - (p.y * ${ct} - p.z * ${st}) * s, s);
+    }
+    float rnd(int k) { uint h = uint(gl_InstanceID) * 747796405u + uint(k) * 2891336453u; h = ((h >> 16) ^ h) * 73244475u; h = ((h >> 16) ^ h) * 73244475u; return float((h >> 8) & 65535u) / 65535.0; }
+    vec2 turn(vec2 d, float a) { return vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a)); }
+    void main() {
+      float t = float(gl_VertexID / 2) / ${BENDS}.0, side = float(gl_VertexID % 2) * 2.0 - 1.0;
+      vec3 X = spot(who.y), U = spot(who.z); vec2 d = U.xy - X.xy, p, q, r;
+      if (twigs) {
+        int j = gl_InstanceID % ${PER};
+        float a = ((j + gl_InstanceID / ${PER}) % 2 == 0 ? 1.0 : -1.0) * (0.35 + 0.6 * rnd(1)), l = 0.425 * (0.6 + 0.8 * rnd(2));
+        p = X.xy + d * (float(j) + rnd(3)) / ${PER}.0; q = p + turn(d, a) * l; r = q + turn(d, a * 0.5) * l; halfw = 0.2 * dpr;
+      } else {
+        p = who.x < 0 ? X.xy - d * 0.5 : (spot(who.x).xy + X.xy) * 0.5; q = X.xy; r = X.xy + d * wide.z;
+        halfw = max(0.3 * dpr, mix(wide.y, wide.x, t) * U.z);
+      }
+      vec2 at = mix(mix(p, q, t), mix(q, r, t), t); d = mix(q - p, r - q, t);
+      d = length(d) > 1e-4 ? normalize(d) : vec2(1, 0);
+      off = side * (halfw + 1.0); at += vec2(-d.y, d.x) * off;
+      gl_Position = vec4(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0, 0, 1);
+    }`));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; in float off, halfw; uniform vec3 ink; out vec4 o;
+    void main() { float c = clamp(min(halfw + 0.5 - abs(off), 2.0 * halfw), 0.0, 1.0); o = vec4(ink * c, c); }`));
+  gl.linkProgram(prog); gl.useProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(prog));
+  const uni = Object.fromEntries(['was', 'is', 'blend', 'f', 'aim', 'dpr', 'size', 'twigs', 'ink'].map(k => [k, gl.getUniformLocation(prog, k)]));
+  gl.uniform1i(uni.was, 0); gl.uniform1i(uni.is, 1); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const layout = (list, each) => {   // fixed facts about each piece: its two forebears, widths, and whether it is an end
+    const who = new Int32Array(list.length * 3), wide = new Float32Array(list.length * 3), vao = gl.createVertexArray();
+    list.forEach((i, k) => {
+      const p = P[i], own = rad[i] * thin[i], parent = rad[p] * thin[p];
+      who.set([P[p], p, i], k * 3); wide.set([own, heir[p] === i ? parent : Math.min(parent, own * 1.6), tip[i] ? 1 : 0.5], k * 3);
+    });
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, who, gl.STATIC_DRAW); gl.vertexAttribIPointer(0, 3, gl.INT, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, wide, gl.STATIC_DRAW); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    for (const a of [0, 1]) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, each); }
+    return [vao, list.length * each];
+  };
+  const all = [...P.keys()].filter(i => P[i] >= 0), wood = layout(all, 1), spray = layout(all.filter(i => leafy[i]), PER);
+
+  // Moments arrive from the worker a little ahead of time; each frame blends the two either side of it.
+  const TALL = Math.ceil(n / ROW), free = [], moments = [], spare = [];
+  for (let k = 0; k < 8; k++) {
+    const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, ROW, TALL);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); free.push(x);
+  }
+  let asked = 0, got = 0, head = 0, last = performance.now();
+  worker.onmessage = ({ data: { spots } }) => {
+    const x = free.pop(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, x);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ROW, TALL, gl.RGBA, gl.FLOAT, spots);
+    moments.push({ x, t: ++got * DT }); spare.push(spots);
+  };
+  requestAnimationFrame(function frame(time) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.05, Math.max(0, time - last) / 1000); last = time;
+    if (moments.length) head = Math.max(moments[0].t, Math.min(head + dt, moments[moments.length - 1].t));   // too slow a device runs in slow motion
+    while (asked * DT < head + 4 * DT) { asked++; now += (target - now) * DT / 0.8; const spots = spare.pop(); worker.postMessage({ dt: DT, wind: now, spots }, spots ? [spots.buffer] : []); }
+    while (moments.length > 2 && moments[1].t <= head) free.push(moments.shift().x);
+    if (moments.length < 2 || !h) return;
+    const [a, b] = moments, W = cv.width, H = cv.height, f = H * zoom;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a.x); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b.x);
+    gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(uni.blend, Math.min(1, Math.max(0, (head - a.t) / DT))); gl.uniform1f(uni.f, f); gl.uniform1f(uni.aim, H - BELOW * f); gl.uniform1f(uni.dpr, dpr); gl.uniform2f(uni.size, W, H);
+    gl.uniform3fv(uni.ink, getComputedStyle(cv).color.match(/[\d.]+/g).slice(0, 3).map(v => v / 255));
+    [wood, spray].forEach(([vao, count], k) => { gl.uniform1i(uni.twigs, k); gl.bindVertexArray(vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, BENDS * 2 + 2, count); });
+  });
+  }
+}
+</script></body></html>
